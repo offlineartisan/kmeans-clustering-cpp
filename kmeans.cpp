@@ -50,15 +50,17 @@ public:
         clusterId = 0; // Initially not assigned to any cluster
     }
 
-    int getDimensions() { return dimensions; }
+    int getDimensions() const { return dimensions; }
 
-    int getCluster() { return clusterId; }
+    int getCluster() const { return clusterId; }
 
-    int getID() { return pointId; }
+    int getID() const { return pointId; }
 
     void setCluster(int val) { clusterId = val; }
 
-    double getVal(int pos) { return values[pos]; }
+    double getVal(int pos) const { return values[pos]; }
+
+    const vector<double> &getValues() const { return values; }
 };
 
 class Cluster
@@ -69,20 +71,17 @@ private:
     vector<Point> points;
 
 public:
-    Cluster(int clusterId, Point centroid)
+    Cluster(int clusterId, const Point &centroid)
     {
         this->clusterId = clusterId;
-        for (int i = 0; i < centroid.getDimensions(); i++)
-        {
-            this->centroid.push_back(centroid.getVal(i));
-        }
+        this->centroid = centroid.getValues();
         this->addPoint(centroid);
     }
 
-    void addPoint(Point p)
+    void addPoint(const Point &p)
     {
-        p.setCluster(this->clusterId);
         points.push_back(p);
+        points.back().setCluster(this->clusterId);
     }
 
     bool removePoint(int pointId)
@@ -102,13 +101,15 @@ public:
 
     void removeAllPoints() { points.clear(); }
 
-    int getId() { return clusterId; }
+    int getId() const { return clusterId; }
 
-    Point getPoint(int pos) { return points[pos]; }
+    const Point &getPoint(int pos) const { return points[pos]; }
 
-    int getSize() { return points.size(); }
+    int getSize() const { return points.size(); }
 
-    double getCentroidByPos(int pos) { return centroid[pos]; }
+    double getCentroidByPos(int pos) const { return centroid[pos]; }
+
+    const vector<double> &getCentroid() const { return centroid; }
 
     void setCentroidByPos(int pos, double val) { this->centroid[pos] = val; }
 };
@@ -120,50 +121,42 @@ private:
     vector<Cluster> clusters;
     string output_dir;
 
-    void clearClusters()
+    static double squaredDistance(const double *a, const double *b, int dims)
     {
-        for (int i = 0; i < K; i++)
+        double sum = 0.0;
+        for (int j = 0; j < dims; j++)
         {
-            clusters[i].removeAllPoints();
+            double diff = a[j] - b[j];
+            sum += diff * diff;
         }
+        return sum;
     }
 
-    int getNearestClusterId(Point point)
+    int getNearestClusterId(const Point &point) const
     {
-        double sum = 0.0, min_dist;
-        int NearestClusterId;
-        if(dimensions==1) {
-            min_dist = abs(clusters[0].getCentroidByPos(0) - point.getVal(0));
-        }	
-        else 
+        const double *point_vals = point.getValues().data();
+        int NearestClusterId = clusters[0].getId();
+
+        if (dimensions == 1)
         {
-          for (int i = 0; i < dimensions; i++)
-          {
-             sum += pow(clusters[0].getCentroidByPos(i) - point.getVal(i), 2.0);
-             // sum += abs(clusters[0].getCentroidByPos(i) - point.getVal(i));
-          }
-          min_dist = sqrt(sum);
+            double min_dist = abs(clusters[0].getCentroid()[0] - point_vals[0]);
+            for (int i = 1; i < K; i++)
+            {
+                double dist = abs(clusters[i].getCentroid()[0] - point_vals[0]);
+                if (dist < min_dist)
+                {
+                    min_dist = dist;
+                    NearestClusterId = clusters[i].getId();
+                }
+            }
+            return NearestClusterId;
         }
-        NearestClusterId = clusters[0].getId();
+
+        double min_dist = squaredDistance(clusters[0].getCentroid().data(), point_vals, dimensions);
 
         for (int i = 1; i < K; i++)
         {
-            double dist;
-            sum = 0.0;
-            
-            if(dimensions==1) {
-                  dist = abs(clusters[i].getCentroidByPos(0) - point.getVal(0));
-            } 
-            else {
-              for (int j = 0; j < dimensions; j++)
-              {
-                  sum += pow(clusters[i].getCentroidByPos(j) - point.getVal(j), 2.0);
-                  // sum += abs(clusters[i].getCentroidByPos(j) - point.getVal(j));
-              }
-
-              dist = sqrt(sum);
-              // dist = sum;
-            }
+            double dist = squaredDistance(clusters[i].getCentroid().data(), point_vals, dimensions);
             if (dist < min_dist)
             {
                 min_dist = dist;
@@ -212,6 +205,9 @@ public:
 
         cout << "Running K-Means Clustering.." << endl;
 
+        vector<double> centroid_sums((size_t)K * dimensions, 0.0);
+        vector<int> cluster_counts(K, 0);
+
         int iter = 1;
         while (true)
         {
@@ -232,32 +228,32 @@ public:
                 }
             }
 
-            // clear all existing clusters
-            clearClusters();
+            // Accumulate per-cluster sums directly without copying Points into clusters
+            fill(centroid_sums.begin(), centroid_sums.end(), 0.0);
+            fill(cluster_counts.begin(), cluster_counts.end(), 0);
 
-            // reassign points to their new clusters
             for (int i = 0; i < total_points; i++)
             {
-                // cluster index is ID-1
-                clusters[all_points[i].getCluster() - 1].addPoint(all_points[i]);
+                int cluster_idx = all_points[i].getCluster() - 1;
+                cluster_counts[cluster_idx]++;
+                const double *vals = all_points[i].getValues().data();
+                double *sums = centroid_sums.data() + (size_t)cluster_idx * dimensions;
+                for (int j = 0; j < dimensions; j++)
+                {
+                    sums[j] += vals[j];
+                }
             }
 
             // Recalculating the center of each cluster
             for (int i = 0; i < K; i++)
             {
-                int ClusterSize = clusters[i].getSize();
-
-                for (int j = 0; j < dimensions; j++)
+                int ClusterSize = cluster_counts[i];
+                if (ClusterSize > 0)
                 {
-                    double sum = 0.0;
-                    if (ClusterSize > 0)
+                    const double *sums = centroid_sums.data() + (size_t)i * dimensions;
+                    for (int j = 0; j < dimensions; j++)
                     {
-                        #pragma omp parallel for reduction(+: sum) num_threads(16)
-                        for (int p = 0; p < ClusterSize; p++)
-                        {
-                            sum += clusters[i].getPoint(p).getVal(j);
-                        }
-                        clusters[i].setCentroidByPos(j, sum / ClusterSize);
+                        clusters[i].setCentroidByPos(j, sums[j] / ClusterSize);
                     }
                 }
             }
@@ -276,7 +272,7 @@ public:
 
         for (int i = 0; i < total_points; i++)
         {
-            pointsFile << all_points[i].getCluster() << endl;
+            pointsFile << all_points[i].getCluster() << '\n';
         }
 
         pointsFile.close();
